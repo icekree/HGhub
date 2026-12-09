@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import { api, APP_VERSION, fmt, fmtTime, isMobile, platform } from "../api";
 import type { Detail } from "../types";
 import { useStore } from "../store";
@@ -7,79 +7,10 @@ import { IChevR, IClock, ILogout, ISettings, IStar, IUser } from "../icons";
 
 /* 我的：结构固定（资料卡 + 我的收藏 / 观看历史）。
    收藏与观看记录都存在本地，所以未登录也照常展示；未登录时资料卡本身就是登录入口。 */
-export default function Profile({ wide }: { wide: boolean }) {
-  const { user, setLoginOpen, logout, history, favs, clearHistory, push } = useStore();
+export default function Profile({ active }: { active: boolean }) {
+  const { user, setLoginOpen, logout, history, favs, push } = useStore();
   const [tab, setTab] = useState<"fav" | "history">("fav");
-  const [cards, setCards] = useState<Detail[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [loadingMore, setLoadingMore] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
-  /* 已请求到的收藏/历史条数，滑动到底部时继续取下一批 */
-  const loadedRef = useRef(0);
-  const aliveRef = useRef(true);
-  const idsRef = useRef<number[]>([]);
-  /* 列表切换后作废在途的“加载更多”响应，避免旧数据追加到新列表 */
-  const genRef = useRef(0);
-  const moreLoadingRef = useRef(false);
-
-  const ids = tab === "fav" ? favs : history.map((h) => h.id);
-  idsRef.current = ids;
-  const idsKey = ids.join(",");
-  const BATCH = 12;
-  /** 观看记录里这条的进度（收藏页没有） */
-  const progressOf = (id: number) => (tab === "history" ? history.find((h) => h.id === id) : undefined);
-
-  /* 切换收藏/历史或列表本身变化时，重新加载第一批 */
-  useEffect(() => {
-    aliveRef.current = true;
-    genRef.current += 1;
-    const gen = genRef.current;
-    moreLoadingRef.current = false;
-    loadedRef.current = 0;
-    setCards([]);
-    setLoadingMore(false);
-    const all = idsRef.current;
-    if (!all.length) { setLoading(false); return undefined; }
-    setLoading(true);
-    const first = all.slice(0, BATCH);
-    Promise.allSettled(first.map((id) => api.video(id)))
-      .then((rs) => {
-        if (!aliveRef.current || gen !== genRef.current) return;
-        loadedRef.current = first.length;
-        setCards(rs.filter((r) => r.status === "fulfilled").map((r) => (r as PromiseFulfilledResult<Detail>).value));
-      })
-      .finally(() => { if (aliveRef.current && gen === genRef.current) setLoading(false); });
-    return () => { aliveRef.current = false; };
-  }, [idsKey]);
-
-  const loadMore = useCallback(() => {
-    if (loading || loadingMore || moreLoadingRef.current) return;
-    const all = idsRef.current;
-    const start = loadedRef.current;
-    if (start >= all.length) return;
-    const next = all.slice(start, start + BATCH);
-    if (!next.length) return;
-    moreLoadingRef.current = true;
-    const gen = genRef.current;
-    setLoadingMore(true);
-    Promise.allSettled(next.map((id) => api.video(id)))
-      .then((rs) => {
-        if (!aliveRef.current || gen !== genRef.current) return;
-        loadedRef.current = start + next.length;
-        setCards((prev) => [...prev, ...rs.filter((r) => r.status === "fulfilled").map((r) => (r as PromiseFulfilledResult<Detail>).value)]);
-      })
-      .finally(() => {
-        if (gen !== genRef.current) return;
-        moreLoadingRef.current = false;
-        if (aliveRef.current) setLoadingMore(false);
-      });
-  }, [idsKey, loading, loadingMore]);
-
-  const onScroll = () => {
-    const el = scrollRef.current;
-    if (!el) return;
-    if (el.scrollTop + el.clientHeight >= el.scrollHeight - 320) loadMore();
-  };
 
   return (
     <div className="absolute inset-0 bg-bg flex flex-col">
@@ -93,7 +24,7 @@ export default function Profile({ wide }: { wide: boolean }) {
         )}
       </div>
 
-      <div ref={scrollRef} onScroll={onScroll} className="flex-1 scroll-y px-4 pt-2 pb-24">
+      <div ref={scrollRef} className="flex-1 scroll-y px-4 pt-2 pb-24">
         {/* 资料卡：已登录 / 未登录（点开登录抽屉） */}
         {user ? (
           <div className="rounded-(--r-lg) bg-s1 p-4 elev-1 flex items-center gap-3.5 a-rise">
@@ -139,49 +70,122 @@ export default function Profile({ wide }: { wide: boolean }) {
           ))}
         </div>
 
-        <div className="mt-3">
-          {loading ? (
-            <div className="flex justify-center py-8"><div className="w-7 h-7 spinner" /></div>
-          ) : cards.length ? (
-            <div className="grid grid-cols-3 gap-2">
-              {cards.map((c) => {
-                const p = progressOf(c.id);
-                return (
-                <button key={c.id} onClick={() => push({
-                  kind: "feed", videoIds: cards.map((x) => x.id), index: cards.findIndex((x) => x.id === c.id),
-                  title: tab === "fav" ? "我的收藏" : "观看历史",
-                  startEp: p?.ep, startTime: p?.t,
-                })}
-                  className="relative rounded-(--r-sm) overflow-hidden bg-s1 elev-1 pressable" style={{ paddingTop: "133%" }}>
-                  <Img src={c.cover} />
-                  {!!p && (
-                    <div className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded-full bg-black/65 text-[9.5px] text-white/90 leading-none">
-                      第 {p.ep} 集{p.t > 3 ? ` · ${fmtTime(p.t)}` : ""}
-                    </div>
-                  )}
-                  <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 to-transparent p-1.5">
-                    <div className="text-[10.5px] text-white clamp-2 leading-tight">{c.title}</div>
-                  </div>
-                </button>
-                );
-              })}
-            </div>
-          ) : (
-            <Empty icon={tab === "fav" ? <IStar size={24} /> : <IClock size={24} />}
-              title={tab === "fav" ? "还没有收藏" : "还没有观看记录"}
-              sub={tab === "fav" ? "在剧集页点收藏，之后就能在这里找到" : "看过的剧集会出现在这里"}
-              action="去逛逛" onAction={() => push({ kind: "ranks" })} />
-          )}
-          {loadingMore && (
-            <div className="flex justify-center py-4"><div className="w-6 h-6 spinner" /></div>
-          )}
-          {cards.length > 0 && tab === "history" && (
-            <button onClick={clearHistory} className="mt-3 w-full h-9 rounded-(--r-ctl) bg-s3 text-[12px] text-mut pressable">清空观看历史</button>
-          )}
-        </div>
+        <ProfileLibrary key={tab} scrollRef={scrollRef} active={active} historyTab={tab === "history"} />
 
         <div className="text-center text-[10px] text-dim mt-5">HGhub {APP_VERSION} · {platform === "android" ? "Android" : platform === "ios" ? "iOS" : platform === "macos" ? "macOS" : platform === "linux" ? "Linux" : "Windows"} 客户端</div>
       </div>
+    </div>
+  );
+}
+
+const BATCH = 12;
+
+function ProfileLibrary({ scrollRef, active, historyTab }: {
+  scrollRef: RefObject<HTMLDivElement | null>;
+  active: boolean;
+  historyTab: boolean;
+}) {
+  const { history, favs, clearHistory, push } = useStore();
+  const [limit, setLimit] = useState(BATCH);
+  // undefined = 待请求，null = 失败。按 ID 缓存，列表变动时仍按当前顺序渲染。
+  const [details, setDetails] = useState<Partial<Record<number, Detail | null>>>({});
+  const sentinelRef = useRef<HTMLDivElement>(null);
+  const requestsRef = useRef(new Map<number, Promise<Detail>>());
+  const ids = [...new Set(historyTab ? history.map((h) => h.id) : favs)];
+  const visibleIds = ids.slice(0, limit);
+  const pendingKey = active ? visibleIds.filter((id) => details[id] === undefined).join(",") : "";
+  const failedIds = visibleIds.filter((id) => details[id] === null);
+  const loading = pendingKey !== "";
+  const hasMore = visibleIds.length < ids.length;
+
+  useEffect(() => {
+    if (!pendingKey) return;
+    let alive = true;
+    const pendingIds = pendingKey.split(",").map(Number);
+    const requests = pendingIds.map((id) => {
+      const existing = requestsRef.current.get(id);
+      if (existing) return existing;
+      const request = api.video(id);
+      requestsRef.current.set(id, request);
+      return request;
+    });
+    Promise.allSettled(requests).then((results) => {
+      if (!alive) return;
+      setDetails((previous) => {
+        const next = { ...previous };
+        results.forEach((result, i) => {
+          next[pendingIds[i]] = result.status === "fulfilled" ? result.value : null;
+        });
+        return next;
+      });
+    });
+    return () => { alive = false; };
+  }, [pendingKey]);
+
+  useEffect(() => {
+    const root = scrollRef.current;
+    const sentinel = sentinelRef.current;
+    if (!active || !root || !sentinel || loading || !hasMore) return;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!entry.isIntersecting) return;
+      observer.disconnect();
+      setLimit((previous) => previous + BATCH);
+    }, { root, rootMargin: "0px 0px 320px" });
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [scrollRef, active, loading, hasMore, limit]);
+
+  return (
+    <div className="mt-3">
+      <div className="grid grid-cols-3 gap-2">
+        {visibleIds.map((id, index) => {
+          const card = details[id];
+          if (!card) return null;
+          const progress = historyTab ? history.find((entry) => entry.id === id) : undefined;
+          return (
+            <button key={id} onClick={() => push({
+              kind: "feed", videoIds: ids, index,
+              title: historyTab ? "观看历史" : "我的收藏",
+              startEp: progress?.ep, startTime: progress?.t,
+            })}
+              className="relative rounded-(--r-sm) overflow-hidden bg-s1 elev-1 pressable" style={{ paddingTop: "133%" }}>
+              <Img src={card.cover} />
+              {!!progress && (
+                <div className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded-full bg-black/65 text-[9.5px] text-white/90 leading-none">
+                  第 {progress.ep} 集{progress.t > 3 ? ` · ${fmtTime(progress.t)}` : ""}
+                </div>
+              )}
+              <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 to-transparent p-1.5">
+                <div className="text-[10.5px] text-white clamp-2 leading-tight">{card.title}</div>
+              </div>
+            </button>
+          );
+        })}
+      </div>
+      {!ids.length && (
+        <Empty icon={historyTab ? <IClock size={24} /> : <IStar size={24} />}
+          title={historyTab ? "还没有观看记录" : "还没有收藏"}
+          sub={historyTab ? "看过的剧集会出现在这里" : "在剧集页点收藏，之后就能在这里找到"}
+          action="去逛逛" onAction={() => push({ kind: "ranks" })} />
+      )}
+      <div ref={sentinelRef} />
+      {loading && <div className="flex justify-center py-4"><div className="w-6 h-6 spinner" /></div>}
+      {!!failedIds.length && (
+        <button className="mt-3 w-full h-9 rounded-(--r-ctl) bg-s3 text-[12px] text-mut pressable"
+          onClick={() => {
+            failedIds.forEach((id) => requestsRef.current.delete(id));
+            setDetails((previous) => {
+              const next = { ...previous };
+              failedIds.forEach((id) => { delete next[id]; });
+              return next;
+            });
+          }}>
+          重试加载 {failedIds.length} 条{historyTab ? "观看记录" : "收藏"}
+        </button>
+      )}
+      {!!ids.length && historyTab && (
+        <button onClick={clearHistory} className="mt-3 w-full h-9 rounded-(--r-ctl) bg-s3 text-[12px] text-mut pressable">清空观看历史</button>
+      )}
     </div>
   );
 }
