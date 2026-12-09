@@ -464,42 +464,32 @@ mod tests {
         assert!(bom.body().starts_with(b"#EXTM3U\n"));
     }
 
-    /// 联网测试：默认跳过，手动跑 `cargo test --lib -- --ignored`。
-    /// 依赖上游 `/api/videos/117/play` 返回的实时播放地址。
+    /// 联网测试：通过新播放接口获取实时清单，并经媒体代理加载分片。
     #[tokio::test]
     #[ignore = "联网测试：依赖上游实时播放地址，手动用 --ignored 运行"]
     async fn live_play_chain() {
-        use crate::net::edge;
-        let play = edge(
+        let play = crate::net::edge(
             &crate::net::base(),
-            "GET",
-            "/api/videos/117/play?ep=3&page_texts=0",
-            None,
+            "POST",
+            "/api/videos/117/episodes/3/playback",
+            Some(serde_json::json!({})),
             None,
         )
         .await
-        .expect("play api");
-        let url = play["video_url"].as_str().expect("video_url").to_string();
-        println!("play url: {}", &url[..url.len().min(90)]);
-        let (_, bytes) = fetch_bytes(&url).await.expect("fetch playlist");
-        let text = String::from_utf8_lossy(&bytes);
-        println!(
-            "raw playlist len={} head={}",
-            text.len(),
-            &text[..text.len().min(160)]
-        );
-        let q = format!("u={}", enc(&url));
+        .expect("playback api");
+        let url = play["streams"]["main"].as_str().expect("streams.main");
+        let q = format!("u={}", enc(url));
         let resp = handle("/hls", &q, LOCAL_ORIGIN).await;
         let body = String::from_utf8_lossy(resp.body()).to_string();
         println!("proxied status={} len={}", resp.status(), body.len());
-        assert!(body.contains("#EXTM3U"));
+        assert_eq!(resp.status(), 200);
+        assert!(body.starts_with("#EXTM3U"));
         // 取一个分片验证
         let seg_line = body
             .lines()
             .find(|l| !l.starts_with('#') && l.contains("/seg?u="))
             .expect("seg line")
             .to_string();
-        println!("seg line: {}", &seg_line[..seg_line.len().min(120)]);
         let seg_q = seg_line.split("?u=").nth(1).unwrap();
         let seg = handle("/seg", &format!("u={seg_q}"), LOCAL_ORIGIN).await;
         println!("segment status={} len={}", seg.status(), seg.body().len());

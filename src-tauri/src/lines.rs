@@ -87,22 +87,21 @@ pub async fn probe(urls: Vec<String>) -> Value {
 }
 
 async fn probe_one(url: String) -> Value {
-    let target = format!("{}/", url.trim_end_matches('/'));
     let started = Instant::now();
-    let res = crate::net::get(
-        &target,
+    let result = tokio::time::timeout(
         PROBE_TIMEOUT,
-        Some("text/html,application/xhtml+xml"),
-        None,
+        crate::net::edge(&url, "GET", "/api/videos?page=1&size=1", None, None),
     )
-    .await;
+    .await
+    .map_err(|_| "业务接口探测超时".to_string())
+    .and_then(|res| res);
     let ms = started.elapsed().as_millis() as u64;
-    match res {
-        Ok(r) => {
-            let status = r.status().as_u16();
-            json!({ "url": url, "ok": status < 400, "status": status, "ms": ms })
+    match result {
+        Ok(data) if data.get("items").is_some_and(Value::is_array) => {
+            json!({ "url": url, "ok": true, "ms": ms, "status": 200 })
         }
-        Err(e) => json!({ "url": url, "ok": false, "ms": ms, "error": e }),
+        Ok(_) => json!({ "url": url, "ok": false, "ms": ms, "error": "业务接口返回格式不符" }),
+        Err(error) => json!({ "url": url, "ok": false, "ms": ms, "error": error }),
     }
 }
 

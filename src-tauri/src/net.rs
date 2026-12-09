@@ -449,7 +449,13 @@ fn edge_operation(path: &str) -> &'static str {
     }
 }
 
-/// 仅无请求体、无凭据的逻辑 GET 可以迁移网关；信封本身仍使用 POST。
+fn is_playback_path(path: &str) -> bool {
+    let parts: Vec<_> = path.split('/').collect();
+    matches!(parts.as_slice(), ["", "api", "videos", id, "episodes", ep, "playback"]
+        if id.parse::<i64>().is_ok() && ep.parse::<u32>().is_ok())
+}
+
+/// 仅无请求体、无凭据的 GET 可以跟随业务接口重定向。
 fn edge_redirect_target(
     current: &url::Url,
     status: u16,
@@ -462,7 +468,7 @@ fn edge_redirect_target(
     network_policy::redirect_target(current, location)
 }
 
-/// 业务请求：走边缘信封。
+/// 直连业务接口，逐跳应用网络策略。
 pub async fn edge(
     origin: &str,
     method: &str,
@@ -471,19 +477,18 @@ pub async fn edge(
     token: Option<&str>,
 ) -> Result<Value, String> {
     let cur = normalize_base(origin).ok_or("业务请求必须使用安全 HTTPS 线路")?;
-    if network_policy::strict_security()
-        && (token.is_some()
-            || matches!(
-                path,
-                "/api/account/loginByPassword" | "/api/account/registerByPassword"
-            ))
+    let url = format!("{cur}/{}", path.trim_start_matches('/'));
+    let target = network_policy::parse_target(&url)?;
+    let http_method = reqwest::Method::from_bytes(method.as_bytes()).map_err(|e| e.to_string())?;
+    if (token.is_some()
+        || matches!(
+            target.path(),
+            "/api/account/loginByPassword" | "/api/account/registerByPassword"
+        ))
         && !trusted_auth_origin(&cur)
     {
         return Err("镜像线路仅供游客浏览；登录/注册请切换到固定线路".into());
     }
-    // 站点已停用 `/api/edge/request` 信封接口（返回 503「接口已停用」），
-    // 改为直接请求对应的业务路径；鉴权头、重试、错误处理保持不变。
-    let url = format!("{cur}{}", if path.starts_with('/') { path.to_string() } else { format!("/{path}") });
     let referer = format!("{cur}/");
     let token = token.map(|s| s.to_string());
 
@@ -496,16 +501,16 @@ pub async fn edge(
         .to_string();
     let operation = edge_operation(path);
     let mut attempt = 0;
-    let guest_get = method.eq_ignore_ascii_case("GET") && body.is_none() && token.is_none();
-    // 取播放地址的 POST 没有副作用，和 GET 一样允许重试
-    let can_retry = (method.eq_ignore_ascii_case("GET") && body.is_none())
-        || (method.eq_ignore_ascii_case("POST") && operation == "play");
+    let read_only = http_method == reqwest::Method::GET && body.is_none();
+    let guest_get = read_only && token.is_none();
+    let can_retry = read_only || (http_method == reqwest::Method::POST && is_playback_path(target.path()));
     let value = with_retry(can_retry, || {
         attempt += 1;
         let attempt = attempt;
         let body = body.clone();
         let token = token.clone();
-        let url = url.clone();
+        let mut next = target.clone();
+        let http_method = http_method.clone();
         let referer = referer.clone();
         let line_host = line_host.clone();
         async move {
@@ -517,20 +522,15 @@ pub async fn edge(
             let mut response_kind = "unknown";
             let mut gateway = "other";
             let result = async {
-                let mut next = network_policy::parse_target(&url)?;
                 for hop in 0..=5 {
                     let (target, client) = client_for(next.as_str()).await?;
                     target_host = target.host_str().unwrap_or("").to_string();
-                    let http_method =
-                        reqwest::Method::from_bytes(method.as_bytes()).map_err(|e| e.to_string())?;
                     let mut req = client
-                        .request(http_method, target.clone())
+                        .request(http_method.clone(), target.clone())
                         .header("Accept", "application/json")
                         .header("Referer", &referer);
                     if let Some(payload) = body.as_ref() {
-                        req = req
-                            .header("Content-Type", "application/json")
-                            .json(payload);
+                        req = req.json(payload);
                     }
                     if let Some(t) = token.as_deref() {
                         if !t.is_empty() {
@@ -544,7 +544,7 @@ pub async fn edge(
                     let ctype = resp.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("");
                     response_kind = if ctype.contains("json") { "json" } else if ctype.contains("html") { "html" } else { "other" };
                     gateway = if resp.headers().contains_key("x-amz-cf-id") { "cloudfront" } else if resp.headers().contains_key("cf-ray") { "cloudflare" } else { "other" };
-                    // 逐跳重建并检查客户端；不自动把信封 POST 改成无信封 GET。
+                    // 逐跳重建并检查客户端，避免向未授权站点转发请求。
                     if status.is_redirection() {
                         if hop == 5 {
                             return Err("重定向次数超过限制".into());
@@ -703,6 +703,19 @@ mod tests {
         }
     }
 
+    #[test]
+    fn only_the_playback_endpoint_allows_post_retries() {
+        assert!(is_playback_path("/api/videos/42/episodes/1/playback"));
+        for path in [
+            "/api/videos/42/play",
+            "/api/videos/category/playback",
+            "/api/videos/42/episodes/1/comments",
+            "/api/account/loginByPassword",
+        ] {
+            assert!(!is_playback_path(path), "{path}");
+        }
+    }
+
     #[tokio::test]
     async fn non_idempotent_operations_are_attempted_once() {
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -759,12 +772,12 @@ mod tests {
 
     #[test]
     fn edge_redirects_only_replay_anonymous_reads() {
-        let current = url::Url::parse("https://huangguoai.ai/api/edge/request").unwrap();
+        let current = url::Url::parse("https://huangguoai.ai/api/videos").unwrap();
         assert_eq!(
             edge_redirect_target(
                 &current,
                 301,
-                "https://huangguoai.com/api/edge/request",
+                "https://huangguoai.com/api/videos",
                 true
             )
             .unwrap()

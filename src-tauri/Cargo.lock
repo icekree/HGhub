@@ -1608,7 +1608,6 @@ name = "huangguo-client"
 version = "1.2.1"
 dependencies = [
  "aes",
- "base64 0.22.1",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
