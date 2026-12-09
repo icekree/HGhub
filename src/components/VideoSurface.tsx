@@ -368,6 +368,7 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
         playsInline
         webkit-playsinline="true"
         preload="auto"
+        autoPlay={autoPlay && active}
         muted={muted}
         loop={loop}
         onClick={onClick}
