@@ -14,14 +14,14 @@ import { createServer as createViteServer } from "vite";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const { values: args } = parseArgs({ options: {
   "media-dir": { type: "string" }, output: { type: "string" }, "browser-executable": { type: "string" },
-  scenarios: { type: "string", default: "seek,legacy,stall,lifecycle,mms" }, help: { type: "boolean" },
+  scenarios: { type: "string", default: "seek,legacy,stall,lifecycle,mms,episodes" }, help: { type: "boolean" },
 } });
 if (args.help) {
-  console.log("pnpm test:playback [--media-dir DIR] [--output NEW_DIR] [--browser-executable PATH] [--scenarios seek,legacy,stall,lifecycle,mms]");
+  console.log("pnpm test:playback [--media-dir DIR] [--output NEW_DIR] [--browser-executable PATH] [--scenarios seek,legacy,stall,lifecycle,mms,episodes]");
   process.exit(0);
 }
 const scenarios = args.scenarios.split(",");
-assert(scenarios.length && scenarios.every(s => ["seek", "legacy", "stall", "lifecycle", "mms"].includes(s)), "Unknown scenario");
+assert(scenarios.length && scenarios.every(s => ["seek", "legacy", "stall", "lifecycle", "mms", "episodes"].includes(s)), "Unknown scenario");
 const output = resolve(args.output || join(root, "test-results", "playback", new Date().toISOString().replace(/[:.]/g, "-")));
 await mkdir(dirname(output), { recursive: true });
 await mkdir(output); // Refuse to overwrite artifacts from an earlier run.
@@ -173,6 +173,33 @@ async function stallCheck(page) {
   await waitLog(page, "seek.resumed");
   return { fault_injected: true, timeout_ms: timeout.data.elapsed_ms };
 }
+async function episodeCheck(page) {
+  await loadPlayer(page, false, "&episodes=1");
+  await page.evaluate(async () => {
+    window.fixtureVideo = document.querySelector("video");
+    await window.playerSeekFixture.setLogging(true);
+  });
+  for (const episode of [2, 3]) {
+    await page.evaluate(() => {
+      const video = document.querySelector("video");
+      video.currentTime = video.duration - .1;
+    });
+    await page.waitForFunction(ep => window.playerSeekFixture.episodes.includes(ep), episode);
+    await page.waitForFunction(() => {
+      const video = document.querySelector("video");
+      return video && !video.paused && video.currentTime > .2 && video.currentTime < 5;
+    });
+    assert(await page.evaluate(() => window.fixtureVideo === document.querySelector("video")),
+      "Episode change must reuse the video element");
+  }
+  const logs = await getLogs(page);
+  assert.deepEqual(logs.filter(e => e.event === "source.load").map(e => e.data.episode), [2, 3]);
+  await page.getByRole("button", { name: "暂停", exact: true }).click();
+  await page.waitForTimeout(3300);
+  assert(await page.locator("video").evaluate(v => v.paused), "Startup recovery must respect pause");
+  assert.deepEqual(await page.evaluate(() => window.playerSeekFixture.episodes), [1, 2, 3]);
+  return { episodes: [1, 2, 3], reused_element: true, user_pause_preserved: true };
+}
 async function managedMediaCheck(page) {
   // Chromium supplies real MSE decoding/buffering; only the MMS constructor and streaming
   // events are simulated. This tests the hls.js workaround, not macOS WebKit itself.
@@ -312,7 +339,7 @@ try {
     const result = { name, status: "running", started: new Date().toISOString() }; report.cases.push(result);
     let deadline;
     try {
-      const action = name === "seek" || name === "legacy" ? seekChecks(page, name === "legacy") : name === "stall" ? stallCheck(page) : name === "mms" ? managedMediaCheck(page) : lifecycleCheck(page);
+      const action = name === "seek" || name === "legacy" ? seekChecks(page, name === "legacy") : name === "stall" ? stallCheck(page) : name === "mms" ? managedMediaCheck(page) : name === "episodes" ? episodeCheck(page) : lifecycleCheck(page);
       result.metrics = await Promise.race([action, new Promise((_, reject) => { deadline = setTimeout(() => reject(new Error("Scenario exceeded 45 seconds")), 45000); })]);
       assert.deepEqual(pageErrors, [], "Browser script errors");
       assert.deepEqual(externalRequests, [], "Unexpected external network requests");

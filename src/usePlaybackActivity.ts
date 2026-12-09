@@ -6,11 +6,16 @@ export function usePlaybackActivity(
   videoRef: RefObject<HTMLVideoElement | null>, hlsRef: RefObject<Hls | null>,
   { active, autoPlay, src, trace }: { active: boolean; autoPlay: boolean; src: string; trace: (event: string, data?: Record<string, unknown>) => void },
 ) {
-  const latest = useRef({ active, trace }); latest.current = { active, trace };
+  const latest = useRef({ active, trace });
   const wanted = useRef(autoPlay);
+  const attempt = useRef(0);
   const mounted = useRef(true);
   const previous = useRef(active);
-  useLayoutEffect(() => { wanted.current = autoPlay; }, [src, autoPlay]);
+  useLayoutEffect(() => { latest.current = { active, trace }; }, [active, trace]);
+  useLayoutEffect(() => {
+    attempt.current += 1;
+    wanted.current = autoPlay;
+  }, [src, autoPlay]);
 
   const play = useCallback((source: string, automatic = false) => {
     const v = videoRef.current;
@@ -20,35 +25,24 @@ export function usePlaybackActivity(
       return;
     }
     wanted.current = true;
+    const request = ++attempt.current;
     const hls = hlsRef.current;
     if (hls?.levels.length && !hls.loadingEnabled) hls.startLoad(v.currentTime);
     latest.current.trace("play.request", { source });
     v.play().then(() => {
-      // The page may have changed while play() was pending.
-      if (!mounted.current || !latest.current.active) v.pause();
+      if (request === attempt.current && (!mounted.current || !latest.current.active)) v.pause();
     }).catch(e => {
+      if (request !== attempt.current || !mounted.current) return;
       latest.current.trace("play.rejected", { source, error_name: e?.name });
-      // iOS WKWebView 默认要求有声播放必须由用户手势触发。自动连播发生在 ended 事件里，
-      // 没有手势，play() 会以 NotAllowedError 拒绝；旧逻辑直接吞掉异常，界面就永远停在缓冲态。
-      // iOS 允许静音起播，因此这里先静音播放，起播后再恢复用户原本的静音状态。
-      if (e?.name !== "NotAllowedError") return;
-      const wasMuted = v.muted;
-      v.muted = true;
-      v.play().then(() => {
-        if (!mounted.current || !latest.current.active) { v.pause(); v.muted = wasMuted; return; }
-        v.muted = wasMuted;
-        latest.current.trace("play.muted_recovery", { source, was_muted: wasMuted });
-      }).catch(e2 => {
-        v.muted = wasMuted;
-        latest.current.trace("play.rejected_muted", { source, error_name: e2?.name });
-      });
     });
-  }, []);
+  }, [hlsRef, videoRef]);
   const pause = useCallback((source = "handle") => {
     wanted.current = false;
+    attempt.current += 1;
     latest.current.trace("pause.request", { source });
     videoRef.current?.pause();
-  }, []);
+  }, [videoRef]);
+  const wantsPlayback = useCallback(() => mounted.current && latest.current.active && wanted.current, []);
 
   useLayoutEffect(() => {
     const v = videoRef.current;
@@ -67,7 +61,7 @@ export function usePlaybackActivity(
       if (wanted.current && (hls?.levels.length || v.readyState > 0)) play("page_active", true);
     }
     previous.current = active;
-  }, [active, play]);
+  }, [active, hlsRef, play, videoRef]);
 
   useLayoutEffect(() => {
     const v = videoRef.current;
@@ -81,6 +75,6 @@ export function usePlaybackActivity(
     v.addEventListener("play", guard);
     v.addEventListener("playing", guard);
     return () => { mounted.current = false; v.removeEventListener("play", guard); v.removeEventListener("playing", guard); v.pause(); };
-  }, []);
-  return { play, pause, isActive: () => mounted.current && latest.current.active };
+  }, [hlsRef, videoRef]);
+  return { play, pause, wantsPlayback, isActive: () => mounted.current && latest.current.active };
 }

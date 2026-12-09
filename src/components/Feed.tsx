@@ -129,13 +129,7 @@ export default function Feed({ videoIds, startIndex = 0, title = "", mode, kind 
   const curEp = epMap[curId] || 1;
   const playKey = `${curId}:${curEp}`;
   const playUrl = playUrls[playKey] || "";
-  /* 换集时保留上一集的播放器实例，等新地址到达后在同一个 <video> 上换源。
-     iOS 上「自动连播」失败、手动选集正常，根因是 ended 状态下销毁并重建播放器会导致新实例一直缓冲；
-     复用同一个元素（换 src）可以避开这个问题。 */
-  const lastPlayRef = useRef<{ id: number; url: string }>({ id: 0, url: "" });
-  if (playUrl) lastPlayRef.current = { id: curId, url: playUrl };
-  const surfaceSrc = playUrl || (lastPlayRef.current.id === curId ? lastPlayRef.current.url : "");
-  useEffect(() => { videoRef.current?.trace("page.active", { active, view: mode, video_id: curId, episode: curEp }); }, [active, mode, curId, curEp]);
+  useEffect(() => { videoRef.current?.trace("page.active", { active, view: mode, video_id: curId, episode: curEp }); }, [active, mode, curId, curEp, playUrl]);
   const episodes = detail?.episodes || [];
   const post = posts[curId];
 
@@ -221,22 +215,21 @@ export default function Feed({ videoIds, startIndex = 0, title = "", mode, kind 
     keepPlayingTimers.current.forEach((id) => window.clearTimeout(id));
     keepPlayingTimers.current = [];
     const el = videoRef.current?.el();
-    const shouldPlay = el ? !el.paused : !paused;
-    if (!shouldPlay) return;
+    if (!el || el.paused) return;
     for (const delay of [50, 150, 300, 500, 800, 1200]) {
       const tid = window.setTimeout(() => {
         const v = videoRef.current?.el();
-        if (v && v.paused && !v.ended) {
-          videoRef.current?.play();
+        if (v === el && v.paused && !v.ended) {
+          videoRef.current?.resume();
         }
       }, delay);
       keepPlayingTimers.current.push(tid);
     }
-  }, [paused]);
+  }, []);
 
   useEffect(() => () => {
     keepPlayingTimers.current.forEach((id) => window.clearTimeout(id));
-  }, []);
+  }, [playKey, playUrl, active]);
 
   /* 监听手机屏幕横竖屏变化：物理横置手机时自动进入全屏，竖回时自动退出全屏 */
   useEffect(() => {
@@ -390,17 +383,6 @@ export default function Feed({ videoIds, startIndex = 0, title = "", mode, kind 
     setPortraitFit("contain");
     setZoom({ scale: 1, x: 0, y: 0, gesturing: false });
   }, [playKey]);
-
-  /* 换集后若播放器停在暂停态（iOS 自动连播偶发 play() 挂起），主动补一次 play */
-  useEffect(() => {
-    const tid = window.setTimeout(() => {
-      const v = videoRef.current?.el();
-      if (!v || !active || !playUrl) return;
-      if (v.paused && !v.ended) videoRef.current?.play();
-    }, 3000);
-    return () => window.clearTimeout(tid);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [playKey, playUrl, active]);
 
   /* 进出全屏时复位双指缩放并校准滚动条位置 */
   useEffect(() => {
@@ -776,7 +758,9 @@ export default function Feed({ videoIds, startIndex = 0, title = "", mode, kind 
   };
 
   const pickEp = (ep: number) => {
-    setEpMap((m) => ({ ...m, [curId]: ep }));
+    if (curEp !== ep) {
+      setEpMap((m) => ({ ...m, [curId]: ep }));
+    }
     setPanel(null);
   };
 
@@ -817,7 +801,7 @@ export default function Feed({ videoIds, startIndex = 0, title = "", mode, kind 
               key={vid}
               style={!isActive && fs ? { display: "none" } : undefined}
               className={`relative w-full h-full snap-start snap-always ${fs && isActive ? "" : "overflow-hidden"}`}>
-              {isActive && surfaceSrc ? (
+              {isActive ? (
                 <div className={rotated ? "fs-landscape" : (!isDesktop && fs ? "fs-immersive" : "absolute inset-0")}>
                   <div
                     className="absolute inset-0 overflow-hidden"
@@ -833,7 +817,8 @@ export default function Feed({ videoIds, startIndex = 0, title = "", mode, kind 
                     onLostPointerCapture={(e) => onUp(e, true)}>
                     <VideoSurface
                       ref={videoRef}
-                      src={surfaceSrc}
+                      src={playUrl}
+                      episodeKey={playKey}
                       poster={fs ? undefined : posterUrl}
                       autoPlay
                       active={active}
@@ -856,9 +841,6 @@ export default function Feed({ videoIds, startIndex = 0, title = "", mode, kind 
                       onEnded={() => {
                         const next = episodes.find((e) => e.ep_num === curEp + 1);
                         if (!next) return;
-                        // 自动连播发生在 ended 事件里，iOS 上必须先释放旧播放器再换源，
-                        // 否则新一集会一直停在缓冲转圈（手动选集时旧视频还在播，pause() 能真正释放）。
-                        videoRef.current?.release();
                         pickEp(next.ep_num);
                       }}
                       onError={(m) => setErr(m)}
@@ -894,7 +876,12 @@ export default function Feed({ videoIds, startIndex = 0, title = "", mode, kind 
                         <span>视频暂时无法加载</span>
                         <span className="text-[10.5px] hg-ink-4 max-w-[240px] text-center break-all">{err}</span>
                         <button className="px-4 py-1.5 rounded-full hg-chip-strong hg-link text-[12.5px] font-semibold pressable"
-                          onClick={() => { setErr(""); setWaiting(true); videoRef.current?.reload(); }}>
+                          onClick={() => {
+                            setErr("");
+                            setWaiting(true);
+                            if (playUrl) videoRef.current?.reload();
+                            else setPlayTry((n) => n + 1);
+                          }}>
                           重新加载
                         </button>
                       </div>

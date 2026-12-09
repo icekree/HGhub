@@ -21,7 +21,7 @@ XMLHttpRequest.prototype.open = function (this: XMLHttpRequest, method: string, 
 };
 
 const fixture = {
-  seeks: [] as number[], errors: [] as string[],
+  seeks: [] as number[], errors: [] as string[], episodes: [] as number[],
   setActive: (_active: boolean) => {},
   logs: [] as { event: string; data: Record<string, unknown> }[],
   setLogging: setPlaybackLog,
@@ -61,11 +61,17 @@ document.addEventListener("seeking", (e) => {
 }, true);
 window.addEventListener("error", (e) => fixture.errors.push(e.message));
 api.boot = async () => ({ user: null, logged_in: false, base: "https://fixture.invalid", strict_security: true });
-api.play = async () => ({ id: 991, ep_num: 1, title: "Seek fixture", duration: 90, video_url: "https://media.fixture.invalid/list.m3u8" });
+const episodeCount = new URLSearchParams(location.search).has("episodes") ? 3 : 1;
+api.play = async (_id, ep) => {
+  fixture.episodes.push(ep);
+  return { id: 991, ep_num: ep, title: "Seek fixture", duration: 90, video_url: `https://media.fixture.invalid/list.m3u8?ep=${ep}` };
+};
 api.video = async () => ({
   id: 991, title: "Seek fixture", description: "", cover: "", tags: [], score: 0,
-  episode_count: 1, total_episodes: 1,
-  episodes: [{ ep_num: 1, title: "one", duration: 90, status: 1 }],
+  episode_count: episodeCount, total_episodes: episodeCount,
+  episodes: Array.from({ length: episodeCount }, (_, i) => ({
+    ep_num: i + 1, title: `Episode ${i + 1}`, duration: 90, status: 1,
+  })),
   counts: { like: 0, collect: 0, comment: 0, hot: 0 },
   author: { id: 1, name: "Fixture" }, is_finished: true, is_original: 0,
 });
