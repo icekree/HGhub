@@ -129,6 +129,12 @@ export default function Feed({ videoIds, startIndex = 0, title = "", mode, kind 
   const curEp = epMap[curId] || 1;
   const playKey = `${curId}:${curEp}`;
   const playUrl = playUrls[playKey] || "";
+  /* 换集时保留上一集的播放器实例，等新地址到达后在同一个 <video> 上换源。
+     iOS 上「自动连播」失败、手动选集正常，根因是 ended 状态下销毁并重建播放器会导致新实例一直缓冲；
+     复用同一个元素（换 src）可以避开这个问题。 */
+  const lastPlayRef = useRef<{ id: number; url: string }>({ id: 0, url: "" });
+  if (playUrl) lastPlayRef.current = { id: curId, url: playUrl };
+  const surfaceSrc = playUrl || (lastPlayRef.current.id === curId ? lastPlayRef.current.url : "");
   useEffect(() => { videoRef.current?.trace("page.active", { active, view: mode, video_id: curId, episode: curEp }); }, [active, mode, curId, curEp]);
   const episodes = detail?.episodes || [];
   const post = posts[curId];
@@ -811,7 +817,7 @@ export default function Feed({ videoIds, startIndex = 0, title = "", mode, kind 
               key={vid}
               style={!isActive && fs ? { display: "none" } : undefined}
               className={`relative w-full h-full snap-start snap-always ${fs && isActive ? "" : "overflow-hidden"}`}>
-              {isActive && playUrl ? (
+              {isActive && surfaceSrc ? (
                 <div className={rotated ? "fs-landscape" : (!isDesktop && fs ? "fs-immersive" : "absolute inset-0")}>
                   <div
                     className="absolute inset-0 overflow-hidden"
@@ -827,7 +833,7 @@ export default function Feed({ videoIds, startIndex = 0, title = "", mode, kind 
                     onLostPointerCapture={(e) => onUp(e, true)}>
                     <VideoSurface
                       ref={videoRef}
-                      src={playUrl}
+                      src={surfaceSrc}
                       poster={fs ? undefined : posterUrl}
                       autoPlay
                       active={active}
